@@ -3,6 +3,7 @@
 Use: python review.py samples/buggy.py
 """
 
+import io
 import json
 import os
 import sys
@@ -50,18 +51,31 @@ SCHEMA = {
 }
 
 
-def read_lines(path):
+class ReviewError(Exception):
+    """Review nahi ho paya. Command line aur server ise apne hisaab se sambhalte hain."""
+
+
+class MissingKeyError(ReviewError):
+    """API key set nahi hai."""
+
+
+def read_code(path):
     try:
         with open(path, encoding="utf-8") as file:
-            lines = [line.rstrip("\n") for line in file]
+            code = file.read()
     except FileNotFoundError:
         sys.exit(f"Error: file nahi mili: {path}")
     except (OSError, UnicodeDecodeError) as error:
         sys.exit(f"Error: file padhi nahi ja saki: {path} ({type(error).__name__})")
 
-    if not any(line.strip() for line in lines):
+    if not code.strip():
         sys.exit(f"Error: file khaali hai: {path}")
-    return lines
+    return code
+
+
+def split_lines(code):
+    # newline=None: Windows wali line ending (\r\n) bhi ek hi line gini jati hai.
+    return [line.rstrip("\n") for line in io.StringIO(code, newline=None)]
 
 
 def ask_gemini(lines):
@@ -69,7 +83,7 @@ def ask_gemini(lines):
 
     api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
     if not api_key:
-        sys.exit("Error: API key nahi mili. .env me GEMINI_API_KEY=... likho.")
+        raise MissingKeyError("API key nahi mili. .env me GEMINI_API_KEY=... likho.")
 
     model = os.getenv("GEMINI_MODEL") or DEFAULT_MODEL
     numbered = "\n".join(f"{number}: {line}" for number, line in enumerate(lines, 1))
@@ -99,7 +113,10 @@ def ask_gemini(lines):
     except Exception as error:
         # Error text me galti se key aa jaye to use chhupa dete hain.
         message = str(error).replace(api_key, "[key chhupayi gayi]")
-        sys.exit(f"Error: Gemini request fail hui ({type(error).__name__}): {message}")
+        # "from None" asli error ko saath nahi jodta, kyunki usme key ho sakti hai.
+        raise ReviewError(
+            f"Gemini request fail hui ({type(error).__name__}): {message}"
+        ) from None
 
 
 def parse_issues(answer):
@@ -116,8 +133,15 @@ def parse_issues(answer):
             if not isinstance(issue["problem"], str) or not isinstance(issue["fix"], str):
                 raise ValueError("problem ya fix text nahi hai")
     except (ValueError, KeyError, TypeError) as error:
-        sys.exit(f"Error: Gemini ka jawab sahi JSON nahi hai ({type(error).__name__}: {error})")
+        raise ReviewError(
+            f"Gemini ka jawab sahi JSON nahi hai ({type(error).__name__}: {error})"
+        ) from None
     return issues
+
+
+def review_code(code):
+    """Code ka text leta hai, issues ki list lautata hai. Gadbad par ReviewError."""
+    return parse_issues(ask_gemini(split_lines(code)))
 
 
 def main():
@@ -125,8 +149,13 @@ def main():
         sys.exit("Use: python review.py <file>")
 
     path = sys.argv[1]
-    lines = read_lines(path)
-    issues = parse_issues(ask_gemini(lines))
+    code = read_code(path)
+    try:
+        issues = review_code(code)
+    except ReviewError as error:
+        sys.exit(f"Error: {error}")
+
+    lines = split_lines(code)
 
     print(f"{path}: {len(issues)} issue mile")
     for issue in sorted(issues, key=lambda issue: issue["line"]):
