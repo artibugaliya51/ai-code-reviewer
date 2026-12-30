@@ -4,12 +4,15 @@ Use: uvicorn app:app --host 127.0.0.1 --port 8000
 """
 
 import logging
-from typing import Literal
+from datetime import datetime
+from typing import Annotated, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
-from review import MissingKeyError, ReviewError, review_code, split_lines
+import db
+from review import MissingKeyError, ReviewError, get_model, review_code, split_lines
 
 MAX_CODE_CHARS = 50_000
 
@@ -18,7 +21,8 @@ app = FastAPI(title="AI Code Reviewer")
 
 
 class ReviewRequest(BaseModel):
-    filename: str = Field(min_length=1, max_length=255)
+    # PostgreSQL text me NUL (\x00) nahi rakh sakta, isliye pehle hi mana.
+    filename: str = Field(min_length=1, max_length=255, pattern=r"^[^\x00]+$")
     code: str = Field(max_length=MAX_CODE_CHARS)
 
     @field_validator("code")
@@ -37,8 +41,26 @@ class Issue(BaseModel):
 
 
 class ReviewResponse(BaseModel):
+    id: int
     filename: str
     issues: list[Issue]
+
+
+class SavedReview(BaseModel):
+    id: int
+    filename: str
+    model: str
+    created_at: datetime
+
+
+class SavedReviewDetail(SavedReview):
+    issues: list[Issue]
+
+
+@app.exception_handler(db.DatabaseError)
+def database_fail(request: Request, error: db.DatabaseError):
+    logger.error("Database fail: %s", error)
+    return JSONResponse({"detail": "Database abhi uplabdh nahi hai."}, status_code=503)
 
 
 @app.get("/health")
@@ -66,4 +88,20 @@ def review(request: ReviewRequest) -> ReviewResponse:
     for issue in issues:
         if not 1 <= issue["line"] <= total_lines:
             issue["line"] = None
-    return ReviewResponse(filename=request.filename, issues=issues)
+
+    # Sirf result save hota hai, bheja hua code nahi.
+    review_id = db.save_review(request.filename, get_model(), issues)
+    return ReviewResponse(id=review_id, filename=request.filename, issues=issues)
+
+
+@app.get("/reviews")
+def reviews(limit: Annotated[int, Query(ge=1, le=100)] = 20) -> list[SavedReview]:
+    return db.list_reviews(limit)
+
+
+@app.get("/reviews/{review_id}")
+def saved_review(review_id: int) -> SavedReviewDetail:
+    found = db.get_review(review_id)
+    if found is None:
+        raise HTTPException(404, "Yeh review nahi mila.")
+    return found

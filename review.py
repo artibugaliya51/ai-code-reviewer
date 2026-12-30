@@ -78,6 +78,10 @@ def split_lines(code):
     return [line.rstrip("\n") for line in io.StringIO(code, newline=None)]
 
 
+def get_model():
+    return os.getenv("GEMINI_MODEL") or DEFAULT_MODEL
+
+
 def ask_gemini(lines):
     load_dotenv()  # .env ki values ko environment me daalta hai
 
@@ -85,7 +89,6 @@ def ask_gemini(lines):
     if not api_key:
         raise MissingKeyError("API key nahi mili. .env me GEMINI_API_KEY=... likho.")
 
-    model = os.getenv("GEMINI_MODEL") or DEFAULT_MODEL
     numbered = "\n".join(f"{number}: {line}" for number, line in enumerate(lines, 1))
 
     try:
@@ -99,7 +102,7 @@ def ask_gemini(lines):
             )
         )
         interaction = client.interactions.create(
-            model=model,
+            model=get_model(),
             system_instruction=RULES,
             input=numbered,
             store=False,  # request aur jawab Google ke paas save na ho
